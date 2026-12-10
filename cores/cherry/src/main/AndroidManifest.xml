@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Cherry's hosts need Vulkan 1.3. -->
+    <uses-feature
+        android:name="android.hardware.vulkan.version"
+        android:required="true"
+        android:version="0x403000" />
+
+    <!-- The GPU driver download (GpuDrivers). -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- No LAUNCHER activity: the core only shows up inside AnyConsole.
+         As Cherry's own app: no heap pointer tagging (the host hands malloc'd
+         blocks to the game's code) and a large heap. -->
+    <application
+        android:allowNativeHeapPointerTagging="false"
+        android:label="Cherry Native core"
+        android:largeHeap="true"
+        tools:ignore="DataExtractionRules">
+
+        <!-- The game, one per process (Cherry's host cannot start twice). -->
+        <service
+            android:name="works.emucore.cherry.CherryCoreService"
+            android:exported="true"
+            tools:ignore="ExportedService">
+            <intent-filter>
+                <action android:name="com.anyconsole.CORE" />
+            </intent-filter>
+            <meta-data
+                android:name="com.anyconsole.core.CONSOLE"
+                android:value="switch" />
+            <meta-data
+                android:name="com.anyconsole.core.EXTENSIONS"
+                android:value="nup" />
+        </service>
+
+        <!-- Cherry's packer (embedded CPython), never in the game's process. -->
+        <service
+            android:name="works.emucore.cherry.PackerService"
+            android:exported="false"
+            android:process=":pack" />
+
+        <!-- Can this phone run it? Readiness check and graphics selftest, no game:
+             adb shell am start -n works.emucore.cherry/.SelftestActivity -->
+        <activity
+            android:name="works.emucore.cherry.SelftestActivity"
+            android:exported="true"
+            android:process=":selftest"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
+    </application>
+</manifest>
