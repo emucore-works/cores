@@ -1,0 +1,225 @@
+# SPDX-License-Identifier: MIT
+# Builds every libretro core from source (each plugin's build-core.ps1, the same
+# one that runs on a PC), packages them (tools/package-cores.ps1) and publishes
+# the packages plus catalog.json on the "catalog" release, the repository's
+# latest release, so frontends can read
+#   https://github.com/<owner>/<repo>/releases/latest/download/catalog.json
+#
+# Each core is cached by the hash of its script (which pins the commit): it only
+# rebuilds when the script changes. A core that fails to build keeps its
+# previous package in the catalog.
+name: Cores
+
+on:
+  push:
+    branches: [main]
+    paths: ["cores/**", "tools/**", ".github/workflows/cores.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: cores-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NDK_VERSION: "28.2.13676358"
+
+jobs:
+  core:
+    name: core ${{ matrix.core }}
+    runs-on: ${{ matrix.os }}
+    # Full MAME takes hours; GitHub's per-job limit is 6 h.
+    timeout-minutes: ${{ matrix.timeout || 180 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Scripts made for Windows.
+          - { core: mgba, os: windows-latest }
+          - { core: fceumm, os: windows-latest }
+          - { core: nestopia, os: windows-latest }
+          - { core: bsnes, os: windows-latest }
+          - { core: sameboy, os: windows-latest }
+          - { core: melonds, os: windows-latest }
+          - { core: pcsx, os: windows-latest }
+          - { core: swanstation, os: windows-latest }
+          - { core: pcefast, os: windows-latest }
+          - { core: gearsystem, os: windows-latest }
+          - { core: stella, os: windows-latest }
+          - { core: blastem, os: windows-latest }
+          - { core: dosbox, os: windows-latest }
+          # Big cores: from source through source-core.ps1, on Linux
+          # (faster, and the libretro buildbot recipe is for Linux).
+          - { core: ppsspp, os: ubuntu-latest, shared: "cores/source-*.ps1" }
+          - { core: flycast, os: ubuntu-latest, shared: "cores/source-*.ps1" }
+          - { core: mupen64plus, os: ubuntu-latest, shared: "cores/source-*.ps1" }
+          - { core: dolphin, os: ubuntu-latest, shared: "cores/source-*.ps1" }
+          - { core: saturn, os: ubuntu-latest, shared: "cores/source-*.ps1" }
+          - { core: lrps2, os: ubuntu-latest, shared: "cores/source-*.ps1" }
+          - { core: play, os: ubuntu-latest, shared: "cores/source-*.ps1" }
+          - { core: yabasanshiro, os: ubuntu-latest, shared: "cores/source-*.ps1" }
+          - { core: azahar, os: ubuntu-latest, shared: "cores/source-*.ps1" }
+          # Small retro ones, also through source-core.ps1.
+          - { core: clownmdemu, os: ubuntu-latest, shared: "cores/source-*.ps1" }
+          - { core: ngp, os: ubuntu-latest, shared: "cores/source-*.ps1" }
+          - { core: wswan, os: ubuntu-latest, shared: "cores/source-*.ps1" }
+          - { core: vb, os: ubuntu-latest, shared: "cores/source-*.ps1" }
+          - { core: handy, os: ubuntu-latest, shared: "cores/source-*.ps1" }
+          - { core: prosystem, os: ubuntu-latest, shared: "cores/source-*.ps1" }
+          - { core: virtualjaguar, os: ubuntu-latest, shared: "cores/source-*.ps1" }
+          - { core: pcfx, os: ubuntu-latest, shared: "cores/source-*.ps1" }
+          - { core: neocd, os: ubuntu-latest, shared: "cores/source-*.ps1" }
+          - { core: gearcoleco, os: ubuntu-latest, shared: "cores/source-*.ps1" }
+          - { core: pokemini, os: ubuntu-latest, shared: "cores/source-*.ps1" }
+          # Libretro ports of the newer consoles, each with its own Android recipe
+          # (vcpkg, host tools, LLVM...) through cores/core-common.ps1.
+          - { core: xenia, os: ubuntu-latest, timeout: 240, shared: "cores/core-common.ps1" }
+          - { core: vita3k, os: ubuntu-latest, timeout: 240, shared: "cores/core-common.ps1" }
+          - { core: cemu, os: ubuntu-latest, timeout: 300, shared: "cores/core-common.ps1" }
+          - { core: rpcs3, os: ubuntu-24.04, timeout: 355, shared: "cores/core-common.ps1" }
+          - { core: xemu, os: ubuntu-latest, timeout: 240, shared: "cores/core-common.ps1" }
+          # Its own build (GENie + make), without source-core.ps1.
+          - { core: mame, os: ubuntu-latest, timeout: 355 }
+          # Dependencies through ARMSX2's own script, then CMake.
+          - { core: armsx2, os: ubuntu-latest, timeout: 240 }
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            cores/${{ matrix.core }}/src/main/jniLibs
+            cores/${{ matrix.core }}/src/main/assets
+          key: core-${{ matrix.core }}-${{ hashFiles(format('cores/{0}/build-core.ps1', matrix.core), matrix.shared || format('cores/{0}/build-core.ps1', matrix.core)) }}
+
+      - name: NDK
+        if: steps.cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $sdkmanager = Join-Path $env:ANDROID_HOME "cmdline-tools/latest/bin/sdkmanager$(if ($IsWindows) { '.bat' })"
+          & $sdkmanager "ndk;$env:NDK_VERSION" | Select-Object -Last 2
+          # A core that asks for another NDK in build-core.ps1 (-NdkVersion "x").
+          $m = Select-String -Path "cores/${{ matrix.core }}/build-core.ps1" -Pattern '-NdkVersion "([0-9.]+)"'
+          if ($m) { & $sdkmanager "ndk;$($m.Matches[0].Groups[1].Value)" | Select-Object -Last 2 }
+          $sdk = if ($IsWindows) { $env:ANDROID_HOME -replace '\\', '\\' -replace ':', '\:' } else { $env:ANDROID_HOME }
+          "sdk.dir=$sdk" | Set-Content local.properties
+
+      # The ports with their own recipe (cores/core-common.ps1) build LLVM,
+      # vcpkg ports and the like: room on the disk, and vcpkg's binary cache
+      # from the previous try, so a failed build does not start from zero.
+      - name: Disk space
+        if: steps.cache.outputs.cache-hit != 'true' && matrix.shared == 'cores/core-common.ps1'
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL /usr/local/lib/node_modules
+          df -h /
+
+      - id: vcpkg
+        if: steps.cache.outputs.cache-hit != 'true' && matrix.shared == 'cores/core-common.ps1'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/vcpkg-cache
+          key: vcpkg-${{ matrix.core }}-${{ github.run_id }}
+          restore-keys: vcpkg-${{ matrix.core }}-
+
+      - name: Build the core
+        if: steps.cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        env:
+          CORES_VCPKG_CACHE: ${{ runner.temp }}/vcpkg-cache
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $script = "cores/${{ matrix.core }}/build-core.ps1"
+          $params = (Get-Command $script).Parameters.Keys
+          $opts = @{}
+          if ($params -contains "Jobs") { $opts.Jobs = 4 }
+          & $script @opts
+          if (-not (Get-ChildItem "cores/${{ matrix.core }}/src/main/jniLibs/arm64-v8a/*.so")) { throw "no .so" }
+
+      - name: Keep vcpkg's binary cache
+        if: always() && steps.cache.outputs.cache-hit != 'true' && matrix.shared == 'cores/core-common.ps1'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/vcpkg-cache
+          key: vcpkg-${{ matrix.core }}-${{ github.run_id }}
+
+      # The artifact mirrors the repository layout, so the publish job can
+      # download every core straight into its checkout.
+      - name: Stage for the artifact
+        shell: pwsh
+        run: |
+          $dst = "out/cores/${{ matrix.core }}/src/main"
+          New-Item -ItemType Directory -Force $dst | Out-Null
+          Copy-Item -Recurse "cores/${{ matrix.core }}/src/main/jniLibs" $dst
+          if (Test-Path "cores/${{ matrix.core }}/src/main/assets") { Copy-Item -Recurse "cores/${{ matrix.core }}/src/main/assets" $dst }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: core-${{ matrix.core }}
+          path: out
+          retention-days: 7
+
+  publish:
+    needs: core
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: catalog
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: core-*
+          merge-multiple: true
+          path: .
+
+      - name: Package
+        shell: pwsh
+        run: ./tools/package-cores.ps1 -Out out/cores
+
+      # A core that did not build this time keeps its entry (and its .zip,
+      # which stays on the release) from the published catalog.
+      - name: Keep the cores that did not build
+        shell: pwsh
+        run: |
+          gh release download $env:TAG --pattern catalog.json --dir old 2>$null
+          if (-not (Test-Path old/catalog.json)) { Write-Host "no published catalog yet"; exit 0 }
+          $old = Get-Content -Raw old/catalog.json | ConvertFrom-Json
+          $new = Get-Content -Raw out/cores/catalog.json | ConvertFrom-Json
+          $ids = @($new.cores | ForEach-Object { $_.id })
+          $kept = @($old.cores | Where-Object { $ids -notcontains $_.id })
+          foreach ($c in $kept) { Write-Host "kept from the previous catalog: $($c.id)" }
+          $all = @($new.cores) + $kept | Sort-Object id
+          $json = [ordered]@{ format = 1; cores = $all } | ConvertTo-Json -Depth 6
+          [IO.File]::WriteAllText("out/cores/catalog.json", $json, (New-Object Text.UTF8Encoding($false)))
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: catalog
+          path: out/cores
+          retention-days: 14
+
+      # The packages go up first and catalog.json last, so the published
+      # catalog never names a package that is not there yet.
+      - name: Publish
+        shell: pwsh
+        run: |
+          gh release view $env:TAG *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $env:TAG --title "Core packages" --latest `
+              --notes "Core packages for frontends that download their cores: catalog.json lists each .zip with its SHA-256. Rebuilt by the Cores workflow."
+            if ($LASTEXITCODE -ne 0) { throw "release create failed" }
+          }
+          $zips = @(Get-ChildItem out/cores/*.zip | ForEach-Object { $_.FullName })
+          if ($zips.Count -gt 0) {
+            gh release upload $env:TAG @zips --clobber
+            if ($LASTEXITCODE -ne 0) { throw "upload failed" }
+          }
+          gh release upload $env:TAG out/cores/catalog.json --clobber
+          if ($LASTEXITCODE -ne 0) { throw "catalog upload failed" }
+          gh release edit $env:TAG --notes "Core packages for frontends that download their cores: catalog.json lists each .zip with its SHA-256. Last built from $env:GITHUB_SHA."

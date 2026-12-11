@@ -9,7 +9,7 @@
 #   ...build...
 #   Install-Core -Ndk $ndk -Lib $built -Module $here -Library libxenia_edge_libretro.so
 #
-# CI caches the vcpkg binary cache (ANYCONSOLE_VCPKG_CACHE) between runs
+# CI caches the vcpkg binary cache (CORES_VCPKG_CACHE) between runs
 # (.github/workflows/android.yml), so a failed build does not build every
 # vcpkg port again.
 
@@ -98,7 +98,7 @@ function Use-Vcpkg([string]$Deps, [string]$Name, [int]$Jobs = 2) {
         & bash (Join-Path $root "bootstrap-vcpkg.sh") -disableMetrics | Out-Host
         if ($LASTEXITCODE) { throw "vcpkg bootstrap failed" }
     }
-    $base = if ($env:ANYCONSOLE_VCPKG_CACHE) { $env:ANYCONSOLE_VCPKG_CACHE } else { Join-Path $Deps "vcpkg-cache" }
+    $base = if ($env:CORES_VCPKG_CACHE) { $env:CORES_VCPKG_CACHE } else { Join-Path $Deps "vcpkg-cache" }
     $cache = Join-Path $base $Name
     New-Item -ItemType Directory -Force $cache | Out-Null
     $env:VCPKG_ROOT = $root
